@@ -4,8 +4,8 @@ Conservative prediction-market strategy for the predicted.gg paper race,
 built for MPPM(gamma=10), where variance is punished far more than raw
 return is rewarded.
 
-- Up to ten liquid YES contracts, picked daily: mid price 0.25-0.75,
-  spread at most 0.03, ending after the race window.
+- Up to ten liquid YES contracts, picked daily: mid price 0.15-0.85,
+  spread at most 0.05, ending after the race window.
 - Slow drift signal: 6-sample vs 24-sample mean at a 120s poll.
 - Position size follows signal strength: 0.3% of equity baseline stake
   per contract, ramping to at most 1.5% per contract at full strength.

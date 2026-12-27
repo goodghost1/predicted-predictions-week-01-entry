@@ -37,9 +37,9 @@ const SIGNAL_THRESHOLD = 0.004; // Calm Forecaster: relative drift needed before
 // How the bot picks contracts when TRADE_SYMBOLS is not set.
 const PICKS = 10;
 const TRADED_SUFFIX = '_YES.POLYMARKET';
-const PICK_MIN_PRICE = 0.25;
-const PICK_MAX_PRICE = 0.75;
-const PICK_MAX_SPREAD = 0.03;
+const PICK_MIN_PRICE = 0.15;
+const PICK_MAX_PRICE = 0.85;
+const PICK_MAX_SPREAD = 0.05;
 // A contract picked on any day of the seven-day race ends after it.
 const MIN_DAYS_TO_END = 8;
 const DAY_MS = 86_400_000;
@@ -78,7 +78,7 @@ async function fetchJson(url, init = {}) {
   const res = await fetch(url, {
     ...init,
     headers: { accept: 'application/json', 'content-type': 'application/json' },
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
   return res.json();
@@ -150,16 +150,24 @@ async function findContracts(symbols) {
   return found;
 }
 
-/** The best bid and ask of every token on Polymarket's order book, in one call; a token with one side missing is left out. */
+/**
+ * The best bid and ask of every token on Polymarket's order book.
+ * One GET /book per token in parallel: the batch POST /books endpoint
+ * hangs from some networks, single-book GETs answer in about a second.
+ * A token with one side missing is left out.
+ */
 async function fetchBooks(tokens) {
   const books = new Map();
-  if (tokens.length === 0) return books;
-  const docs = await fetchJson('https://clob.polymarket.com/books', { method: 'POST', body: JSON.stringify(tokens.map((t) => ({ token_id: t }))) });
-  for (const doc of docs) {
-    const bid = Math.max(...(doc.bids ?? []).map((l) => Number(l.price)));
-    const ask = Math.min(...(doc.asks ?? []).map((l) => Number(l.price)));
-    if (Number.isFinite(bid) && Number.isFinite(ask)) books.set(doc.asset_id, { bid, ask, mid: (bid + ask) / 2 });
-  }
+  await Promise.all(tokens.map(async (token) => {
+    try {
+      const doc = await fetchJson(`https://clob.polymarket.com/book?token_id=${encodeURIComponent(token)}`);
+      const bid = Math.max(...(doc.bids ?? []).map((l) => Number(l.price)));
+      const ask = Math.min(...(doc.asks ?? []).map((l) => Number(l.price)));
+      if (Number.isFinite(bid) && Number.isFinite(ask)) books.set(token, { bid, ask, mid: (bid + ask) / 2 });
+    } catch {
+      // One illiquid or vanished contract must not stall the whole cycle.
+    }
+  }));
   return books;
 }
 
@@ -191,10 +199,15 @@ async function pickContracts(state) {
     }
     cursor = page.has_more ? page.next_cursor : '';
   } while (cursor);
+  console.log(`[${new Date().toISOString()}] picking: ${listed.length} open YES contracts listed`);
   if (listed.length === 0) return [];
   const contracts = [...(await findContracts(listed)).values()]
     .filter((c) => c.endsAt > Date.now() + MIN_DAYS_TO_END * DAY_MS)
-    .sort((a, b) => b.volume - a.volume);
+    .sort((a, b) => b.volume - a.volume)
+    // Bound the book fetch: only the most traded candidates can be picked,
+    // and one giant books call times out where a shortlist answers fast.
+    .slice(0, 60);
+  console.log(`[${new Date().toISOString()}] picking: ${contracts.length} candidates after volume/end filter, fetching books`);
   const books = await fetchBooks(contracts.map((c) => c.token));
   const picks = contracts
     .filter(({ token }) => {
